@@ -1,0 +1,139 @@
+name: Linux Debian Package Release
+
+on:
+  schedule:
+    # Check upstream desktop/desktop daily at 04:00 UTC
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+    inputs:
+      track:
+        description: 'Upstream target to track (release = latest release tag, development = upstream/development)'
+        required: true
+        default: 'release'
+        type: choice
+        options:
+          - release
+          - development
+      force_build:
+        description: 'Rebuild and overwrite release even if this version already exists'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build-deb:
+    name: Build & Release .deb (x64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout fork
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Sync with upstream desktop/desktop
+        id: sync
+        env:
+          TRACK: ${{ github.event.inputs.track || 'release' }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git remote add upstream https://github.com/desktop/desktop.git || true
+          git fetch upstream --tags
+
+          if [ "$TRACK" = "development" ]; then
+            TARGET_REF="upstream/development"
+          else
+            # Latest non-test release tag from upstream
+            TARGET_REF=$(git tag -l 'release-*' --sort=-v:refname | grep -v -- '-test' | head -n 1)
+          fi
+
+          echo "Syncing with upstream ref: $TARGET_REF"
+          if ! git merge --no-edit "$TARGET_REF"; then
+            echo "[ERROR] Merge conflict while syncing with $TARGET_REF"
+            git merge --abort
+            exit 1
+          fi
+
+          if [ -n "$(git status --porcelain)" ] || [ "$(git rev-list --count origin/development..HEAD)" -gt 0 ]; then
+            git push origin HEAD:development
+          fi
+
+          APP_VERSION=$(node -p "require('./app/package.json').version")
+          TAG="linux-v${APP_VERSION}"
+          echo "version=$APP_VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "upstream_ref=$TARGET_REF" >> "$GITHUB_OUTPUT"
+
+      - name: Check if release already exists
+        id: check_release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.sync.outputs.tag }}
+          FORCE: ${{ github.event.inputs.force_build || 'false' }}
+        run: |
+          if [ "$FORCE" != "true" ] && gh release view "$TAG" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "[INFO] Release $TAG already exists. Skipping build."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Node.js
+        if: steps.check_release.outputs.exists == 'false'
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: '.node-version'
+          cache: 'npm'
+
+      - name: Install Linux build dependencies
+        if: steps.check_release.outputs.exists == 'false'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsecret-1-dev libx11-dev libxkbfile-dev dpkg
+
+      - name: Install npm dependencies
+        if: steps.check_release.outputs.exists == 'false'
+        run: npm ci
+
+      - name: Build production bundle
+        if: steps.check_release.outputs.exists == 'false'
+        env:
+          NODE_ENV: production
+          RELEASE_CHANNEL: production
+        run: npm run build:prod
+
+      - name: Package .deb
+        if: steps.check_release.outputs.exists == 'false'
+        env:
+          NODE_ENV: production
+          RELEASE_CHANNEL: production
+        run: npm run package
+
+      - name: Publish GitHub Release
+        if: steps.check_release.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.sync.outputs.tag }}
+          VERSION: ${{ steps.sync.outputs.version }}
+          UPSTREAM_REF: ${{ steps.sync.outputs.upstream_ref }}
+        run: |
+          DEB_FILE=$(ls dist/*.deb | head -n 1)
+          if [ -z "$DEB_FILE" ]; then
+            echo "[ERROR] No .deb file found in dist/"
+            exit 1
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$DEB_FILE" --clobber
+          else
+            gh release create "$TAG" "$DEB_FILE" \
+              --title "GitHub Desktop Linux v${VERSION}" \
+              --notes "Automated Debian package built from upstream ref \`${UPSTREAM_REF}\`."
+          fi

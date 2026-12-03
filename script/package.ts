@@ -7,6 +7,9 @@ import { getProductName, getCompanyName } from '../app/package-info'
 import {
   getDistPath,
   getOSXZipPath,
+  getLinuxDebianArch,
+  getLinuxDebianPackagePath,
+  getLinuxDebianVersion,
   getWindowsIdentifierName,
   getWindowsStandaloneName,
   getWindowsInstallerName,
@@ -16,10 +19,19 @@ import {
   getBundleSizes,
   getDistRoot,
   getDistArchitecture,
+  getExecutableName,
   getIconDirectory,
 } from './dist-info'
 import { isGitHubActions } from './build-platforms'
-import { existsSync, rmSync, writeFileSync } from 'fs'
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'fs'
 import { getVersion } from '../app/package-info'
 import { computeBundleHashSync } from '../app/src/lib/compute-bundle-hash'
 import { rename } from 'fs/promises'
@@ -40,6 +52,8 @@ if (process.platform === 'darwin') {
   packageOSX()
 } else if (process.platform === 'win32') {
   packageWindows()
+} else if (process.platform === 'linux') {
+  packageLinux()
 } else {
   console.error(`I don't know how to package for ${process.platform} :(`)
   process.exit(1)
@@ -158,4 +172,106 @@ function packageWindows() {
       console.error(`Error packaging: ${e}`)
       process.exit(1)
     })
+}
+
+function packageLinux() {
+  assertExistsSync(distPath)
+
+  const debPath = getLinuxDebianPackagePath()
+  const debArch = getLinuxDebianArch()
+  const debVersion = getLinuxDebianVersion()
+  const stagingDir = join(outputDir, 'deb-staging')
+  const execName = getExecutableName()
+
+  rmSync(debPath, { force: true })
+  rmSync(stagingDir, { recursive: true, force: true })
+
+  console.log(`Packaging .deb for Linux (${debArch})…`)
+
+  const optDir = join(stagingDir, 'opt', 'github-desktop')
+  const binDir = join(stagingDir, 'usr', 'bin')
+  const appsDir = join(stagingDir, 'usr', 'share', 'applications')
+  const iconDir = join(
+    stagingDir,
+    'usr',
+    'share',
+    'icons',
+    'hicolor',
+    '512x512',
+    'apps'
+  )
+  const debianDir = join(stagingDir, 'DEBIAN')
+
+  mkdirSync(optDir, { recursive: true })
+  mkdirSync(binDir, { recursive: true })
+  mkdirSync(appsDir, { recursive: true })
+  mkdirSync(iconDir, { recursive: true })
+  mkdirSync(debianDir, { recursive: true })
+
+  cpSync(distPath, optDir, { recursive: true, verbatimSymlinks: true })
+  symlinkSync(`/opt/github-desktop/${execName}`, join(binDir, 'github-desktop'))
+
+  const linuxIcon = path.resolve(
+    __dirname,
+    '../app/static/linux/icon-logo.png'
+  )
+  assertExistsSync(linuxIcon)
+  cpSync(linuxIcon, join(iconDir, 'github-desktop.png'))
+
+  const desktopEntry = [
+    '[Desktop Entry]',
+    `Name=${productName}`,
+    'Comment=Simple collaboration from your desktop',
+    'GenericName=Git Client',
+    'Exec=/usr/bin/github-desktop %U',
+    'Icon=github-desktop',
+    'Type=Application',
+    'StartupNotify=true',
+    `StartupWMClass=${productName}`,
+    'Categories=Development;RevisionControl;',
+    'MimeType=x-scheme-handler/x-github-desktop-auth;x-scheme-handler/x-github-client;x-scheme-handler/github-mac;x-scheme-handler/github-windows;',
+    '',
+  ].join('\n')
+  writeFileSync(join(appsDir, 'github-desktop.desktop'), desktopEntry)
+
+  const controlFile = [
+    'Package: github-desktop',
+    `Version: ${debVersion}`,
+    'Section: devel',
+    'Priority: optional',
+    `Architecture: ${debArch}`,
+    `Maintainer: ${getCompanyName()} <opensource+desktop@github.com>`,
+    'Depends: libsecret-1-0, libxss1, libnotify4, libnss3, libxtst6, xdg-utils, libasound2t64 | libasound2',
+    'Description: Simple collaboration from your desktop',
+    ' GitHub Desktop is an open-source Electron application for interacting',
+    ' with GitHub and Git repositories.',
+    '',
+  ].join('\n')
+  writeFileSync(join(debianDir, 'control'), controlFile)
+
+  const postinst = [
+    '#!/bin/sh',
+    'set -e',
+    'if [ -f /opt/github-desktop/chrome-sandbox ]; then',
+    '  chown root:root /opt/github-desktop/chrome-sandbox',
+    '  chmod 4755 /opt/github-desktop/chrome-sandbox',
+    'fi',
+    'if command -v update-desktop-database >/dev/null 2>&1; then',
+    '  update-desktop-database -q /usr/share/applications || true',
+    'fi',
+    'if command -v gtk-update-icon-cache >/dev/null 2>&1; then',
+    '  gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true',
+    'fi',
+    '',
+  ].join('\n')
+  const postinstPath = join(debianDir, 'postinst')
+  writeFileSync(postinstPath, postinst)
+  chmodSync(postinstPath, 0o755)
+
+  cp.execFileSync('dpkg-deb', ['--build', '--root-owner-group', stagingDir, debPath], {
+    stdio: 'inherit',
+  })
+
+  rmSync(stagingDir, { recursive: true, force: true })
+  console.log(`Created Debian package: ${debPath}`)
 }

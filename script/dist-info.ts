@@ -40,6 +40,23 @@ export function getOSXZipPath() {
   return Path.join(getDistPath(), '..', getOSXZipName())
 }
 
+export function getLinuxDebianArch(): 'amd64' | 'arm64' {
+  return getDistArchitecture() === 'arm64' ? 'arm64' : 'amd64'
+}
+
+export function getLinuxDebianVersion(): string {
+  // Replace '-' with '~' so pre-release versions (e.g. 3.7.2~beta1) sort before 3.7.2 in dpkg
+  return getVersion().replace(/-/g, '~')
+}
+
+export function getLinuxDebianPackageName(): string {
+  return `github-desktop_${getLinuxDebianVersion()}_${getLinuxDebianArch()}.deb`
+}
+
+export function getLinuxDebianPackagePath(): string {
+  return Path.join(getDistRoot(), getLinuxDebianPackageName())
+}
+
 export function getWindowsInstallerName() {
   const productName = getExecutableName()
   return `${productName}Setup-${getDistArchitecture()}.msi`
