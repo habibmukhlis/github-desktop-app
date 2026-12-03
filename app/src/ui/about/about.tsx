@@ -142,10 +142,6 @@ export class About extends React.Component<IAboutProps> {
   }
 
   private renderUpdateDetails() {
-    if (__LINUX__) {
-      return null
-    }
-
     if (!this.canCheckForUpdates) {
       return (
         <p>
@@ -194,10 +190,6 @@ export class About extends React.Component<IAboutProps> {
   }
 
   private renderUpdateErrors() {
-    if (__LINUX__) {
-      return null
-    }
-
     if (!this.canCheckForUpdates) {
       return null
     }

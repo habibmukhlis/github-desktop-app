@@ -29,6 +29,10 @@ import {
 import { addTrustedIPCSender } from './trusted-ipc-sender'
 import { getUpdaterGUID } from '../lib/get-updater-guid'
 import { CLIAction } from '../lib/cli-action'
+import {
+  checkForLinuxUpdates,
+  quitAndInstallLinuxUpdate,
+} from './linux-updater'
 
 export class AppWindow {
   private window: Electron.BrowserWindow
@@ -408,6 +412,10 @@ export class AppWindow {
   }
 
   public setupAutoUpdater() {
+    if (process.platform === 'linux') {
+      return
+    }
+
     autoUpdater.on('error', (error: Error) => {
       this.isDownloadingUpdate = false
       ipcWebContents.send(this.window.webContents, 'auto-updater-error', error)
@@ -447,6 +455,58 @@ export class AppWindow {
   }
 
   public async checkForUpdates(url: string) {
+    if (process.platform === 'linux') {
+      void checkForLinuxUpdates({
+        onCheckingForUpdate: () => {
+          this.isDownloadingUpdate = false
+          if (!this.window.isDestroyed()) {
+            ipcWebContents.send(
+              this.window.webContents,
+              'auto-updater-checking-for-update'
+            )
+          }
+        },
+        onUpdateAvailable: () => {
+          this.isDownloadingUpdate = true
+          if (!this.window.isDestroyed()) {
+            ipcWebContents.send(
+              this.window.webContents,
+              'auto-updater-update-available'
+            )
+          }
+        },
+        onUpdateNotAvailable: () => {
+          this.isDownloadingUpdate = false
+          if (!this.window.isDestroyed()) {
+            ipcWebContents.send(
+              this.window.webContents,
+              'auto-updater-update-not-available'
+            )
+          }
+        },
+        onUpdateDownloaded: () => {
+          this.isDownloadingUpdate = false
+          if (!this.window.isDestroyed()) {
+            ipcWebContents.send(
+              this.window.webContents,
+              'auto-updater-update-downloaded'
+            )
+          }
+        },
+        onError: (error: Error) => {
+          this.isDownloadingUpdate = false
+          if (!this.window.isDestroyed()) {
+            ipcWebContents.send(
+              this.window.webContents,
+              'auto-updater-error',
+              error
+            )
+          }
+        },
+      })
+      return undefined
+    }
+
     try {
       autoUpdater.setFeedURL({ url: await trySetUpdaterGuid(url) })
       autoUpdater.checkForUpdates()
@@ -457,6 +517,11 @@ export class AppWindow {
   }
 
   public quitAndInstallUpdate() {
+    if (process.platform === 'linux') {
+      quitAndInstallLinuxUpdate()
+      return
+    }
+
     autoUpdater.quitAndInstall()
   }
 
